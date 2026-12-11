@@ -1,0 +1,15 @@
+/dist/
+*.exe
+*.dll
+*.zip
+*.argosmodel
+*.eml
+*.log
+__pycache__/
+vendor/
+models/
+.vscode/
+.env
+.env.*
+在线翻译设置.json
+在线翻译设置.json.tmp
