@@ -17,7 +17,7 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Foxmail 选区翻译")]
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
 
 internal static class Program
 {
@@ -31,7 +31,11 @@ internal static class Program
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new TranslatePalette());
+            using (var palette = new TranslatePalette())
+            {
+                try { Application.Run(palette); }
+                finally { OfflineWorker.Stop(); }
+            }
         }
     }
 }
@@ -44,14 +48,15 @@ internal sealed class TranslatePalette : Form
     private readonly System.Windows.Forms.Timer visibilityTimer = new System.Windows.Forms.Timer { Interval = 400 };
     private IntPtr previousWindow;
     private IntPtr lastForeground;
+    private Action pendingResult;
 
     internal TranslatePalette()
     {
         Text = "Foxmail 选区翻译";
         AccessibleName = Text;
-        FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        ShowInTaskbar = false;
-        MinimizeBox = false;
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        ShowInTaskbar = true;
+        MinimizeBox = true;
         MaximizeBox = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
@@ -65,7 +70,11 @@ internal sealed class TranslatePalette : Form
         translate.Click += TranslateClicked;
         settings.Text = "设置";
         settings.SetBounds(144, 9, 52, 37);
-        settings.Click += (sender, args) => OnlineSettings.Edit(this);
+        settings.Click += (sender, args) =>
+        {
+            OnlineSettings.Edit(this);
+            OfflineWorker.WarmIfEnabled();
+        };
         info.AutoEllipsis = true;
         info.Text = "在 Foxmail 框选文字";
         info.SetBounds(12, 49, 184, 25);
@@ -83,6 +92,22 @@ internal sealed class TranslatePalette : Form
         base.OnShown(args);
         KeepVisible(this, EventArgs.Empty);
         visibilityTimer.Start();
+        OfflineWorker.WarmIfEnabled();
+    }
+
+    protected override void OnResize(EventArgs args)
+    {
+        base.OnResize(args);
+        if (!IsHandleCreated || IsIconic(Handle)) return;
+        lastForeground = IntPtr.Zero;
+        if (pendingResult == null) return;
+        BeginInvoke((Action)(() =>
+        {
+            if (IsDisposed || IsIconic(Handle) || pendingResult == null) return;
+            var show = pendingResult;
+            pendingResult = null;
+            show();
+        }));
     }
 
     protected override void OnFormClosed(FormClosedEventArgs args)
@@ -104,10 +129,9 @@ internal sealed class TranslatePalette : Form
         var foreground = FoxmailSelection.GetForegroundWindow();
         bool hidden = !IsWindowVisible(Handle);
         bool minimized = IsIconic(Handle);
-        if (!hidden && !minimized && foreground == lastForeground) return;
+        if (minimized || (!hidden && foreground == lastForeground)) return;
         lastForeground = foreground;
 
-        if (minimized) ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE
         const uint noMoveNoSize = 0x0001 | 0x0002;
         const uint noActivateOrOwnerReorder = 0x0010 | 0x0200;
         const uint showWindow = 0x0040;
@@ -121,8 +145,6 @@ internal sealed class TranslatePalette : Form
     private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")]
     private static extern bool IsIconic(IntPtr window);
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr window, int command);
 
     protected override CreateParams CreateParams
     {
@@ -136,9 +158,6 @@ internal sealed class TranslatePalette : Form
 
     protected override void WndProc(ref Message message)
     {
-        if (message.Msg == 0x0112 && (message.WParam.ToInt64() & 0xfff0) == 0xf020)
-            return; // SC_MINIMIZE is not an action on a persistent palette.
-
         if (message.Msg == 0x0021) // WM_MOUSEACTIVATE
         {
             message.Result = (IntPtr)3; // MA_NOACTIVATE, deliver the mouse click
@@ -154,11 +173,12 @@ internal sealed class TranslatePalette : Form
 
     private async void TranslateClicked(object sender, EventArgs args)
     {
-        if (!translate.Enabled) return;
+        if (!translate.Enabled || pendingResult != null) return;
         var foreground = FoxmailSelection.GetForegroundWindow();
         var window = foreground == Handle ? previousWindow : foreground;
         translate.Enabled = false;
         settings.Enabled = false;
+        info.Text = "正在读取选区…";
         try
         {
             if (foreground == Handle && FoxmailSelection.IsFoxmailWindow(window))
@@ -170,8 +190,8 @@ internal sealed class TranslatePalette : Form
             string source = await FoxmailSelection.Read(window, Handle);
             if (String.IsNullOrWhiteSpace(source))
             {
-                MessageBox.Show(this, "请先选中要翻译的文字", Text,
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                Present(() => MessageBox.Show(this, "请先选中要翻译的文字", Text,
+                    MessageBoxButtons.OK, MessageBoxIcon.Information));
                 return;
             }
 
@@ -179,7 +199,7 @@ internal sealed class TranslatePalette : Form
             using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
             {
                 var result = await TranslationService.Translate(source, timeout.Token);
-                if (!IsDisposed) ShowTranslation(result);
+                Present(() => ShowTranslation(result));
             }
         }
         catch (OperationCanceledException)
@@ -211,7 +231,14 @@ internal sealed class TranslatePalette : Form
 
     private void ShowError(string message)
     {
-        if (!IsDisposed) MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        Present(() => MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning));
+    }
+
+    private void Present(Action show)
+    {
+        if (IsDisposed) return;
+        if (IsIconic(Handle)) pendingResult = show;
+        else show();
     }
 
     private void ShowTranslation(Translation result)
@@ -641,12 +668,6 @@ internal static class TranslationService
 
     private static async Task<Translation> TranslateLocally(string[] parts, CancellationToken cancellation)
     {
-        string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "翻译运行库");
-        string runtime = Path.Combine(directory, "python.exe");
-        string script = Path.Combine(directory, "translate.py");
-        if (!File.Exists(runtime) || !File.Exists(script))
-            throw new InvalidOperationException("缺少「翻译运行库」，请将完整运行库放在程序旁边。");
-
         var rows = parts.Select(line =>
         {
             string prefix = SelectionLayout.GetPrefix(line);
@@ -664,8 +685,88 @@ internal static class TranslationService
         }).ToArray();
 
         var serializer = new JavaScriptSerializer();
-        byte[] input = Encoding.UTF8.GetBytes(serializer.Serialize(rows));
-        using (var worker = Process.Start(new ProcessStartInfo(runtime, "\""+ script + "\"")
+        string output = await OfflineWorker.Request(serializer.Serialize(rows), cancellation).ConfigureAwait(false);
+        var result = serializer.Deserialize<Dictionary<string, string>>(output);
+        string translation;
+        if (!result.TryGetValue("translation", out translation)) return null;
+        return new Translation { Text = translation, Languages = LanguageName(result["language"]) };
+    }
+}
+
+internal static class OfflineWorker
+{
+    private static readonly SemaphoreSlim Requests = new SemaphoreSlim(1, 1);
+    private static readonly object Lifecycle = new object();
+    private static Process worker;
+    private static bool stopped;
+
+    internal static void WarmIfEnabled()
+    {
+        Task.Run(async () =>
+        {
+            try
+            {
+                var settings = OnlineSettings.Load();
+                if (settings.OnlineEnabled && !settings.UseOfflineFallback) return;
+                using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45)))
+                    await Request("null", timeout.Token).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException) { }
+            catch (OperationCanceledException) { }
+        });
+    }
+
+    internal static async Task<string> Request(string json, CancellationToken cancellation)
+    {
+        await Requests.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            Process process;
+            lock (Lifecycle)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (stopped) throw new OperationCanceledException();
+                if (worker != null && worker.HasExited) DropWorker();
+                if (worker == null) worker = Start();
+                process = worker;
+            }
+            using (cancellation.Register(() =>
+            {
+                lock (Lifecycle)
+                {
+                    if (worker == process) Kill(process);
+                }
+            }))
+            {
+                byte[] input = Encoding.UTF8.GetBytes(json + "\n");
+                var pipe = process.StandardInput.BaseStream;
+                await pipe.WriteAsync(input, 0, input.Length, cancellation).ConfigureAwait(false);
+                await pipe.FlushAsync(cancellation).ConfigureAwait(false);
+                string output = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                if (output == null)
+                    throw new IOException("The translation worker exited.");
+                return output;
+            }
+        }
+        catch (Exception error)
+        {
+            lock (Lifecycle) DropWorker();
+            cancellation.ThrowIfCancellationRequested();
+            if (!(error is IOException || error is System.ComponentModel.Win32Exception)) throw;
+            throw new InvalidOperationException("本地翻译运行库未能完成请求，请重试或检查程序目录。", error);
+        }
+        finally { Requests.Release(); }
+    }
+
+    private static Process Start()
+    {
+        string directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "翻译运行库");
+        string runtime = Path.Combine(directory, "python.exe");
+        string script = Path.Combine(directory, "translate.py");
+        if (!File.Exists(runtime) || !File.Exists(script))
+            throw new InvalidOperationException("缺少「翻译运行库」，请将完整运行库放在程序旁边。");
+        var process = Process.Start(new ProcessStartInfo(runtime, "-B \"" + script + "\" --worker")
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -674,36 +775,39 @@ internal static class TranslationService
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8
-        }))
-        using (cancellation.Register(() =>
+        });
+        process.BeginErrorReadLine();
+        return process;
+    }
+
+    internal static void Stop()
+    {
+        lock (Lifecycle)
         {
-            try { if (!worker.HasExited) worker.Kill(); }
-            catch (InvalidOperationException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-        }))
-        {
-            var output = worker.StandardOutput.ReadToEndAsync();
-            var errors = worker.StandardError.ReadToEndAsync();
-            try
+            stopped = true;
+            // Killing unblocks any pending pipe read. Its request owns disposal.
+            if (worker == null) return;
+            if (Requests.Wait(0))
             {
-                await worker.StandardInput.BaseStream.WriteAsync(input, 0, input.Length, cancellation)
-                    .ConfigureAwait(false);
+                try { DropWorker(); }
+                finally { Requests.Release(); }
             }
-            finally
-            {
-                worker.StandardInput.Close();
-            }
-            string outputJson = await output.ConfigureAwait(false);
-            await errors.ConfigureAwait(false);
-            worker.WaitForExit();
-            cancellation.ThrowIfCancellationRequested();
-            if (worker.ExitCode != 0)
-                throw new InvalidOperationException("本地翻译运行库启动失败，请检查程序目录是否完整。");
-            var result = serializer.Deserialize<Dictionary<string, string>>(outputJson);
-            string translation;
-            if (!result.TryGetValue("translation", out translation)) return null;
-            return new Translation { Text = translation, Languages = LanguageName(result["language"]) };
+            else Kill(worker);
         }
     }
 
+    private static void DropWorker()
+    {
+        if (worker == null) return;
+        Kill(worker);
+        worker.Dispose();
+        worker = null;
+    }
+
+    private static void Kill(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(); }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
 }

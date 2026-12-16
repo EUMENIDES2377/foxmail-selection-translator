@@ -8,7 +8,9 @@ Windows 置顶浮窗。选中 Foxmail 邮件正文后，点击「翻译成中文
 2. 双击 `Foxmail选区翻译.exe`，打开浮窗的「设置」。填写 OpenAI 兼容 Chat Completions 接口的完整 URL、模型和自己的 API 密钥。例如 DeepSeek 可填 `https://api.deepseek.com/chat/completions` 和 `deepseek-flash`。
 3. 在 Foxmail 正文框选文字，点「翻译成中文」。只有点击翻译时，工具才会把当前选区发送到你配置的在线服务。密钥由 Windows 按当前用户加密保存在本机。
 
-在线翻译可直接使用。Argos 离线备用需要另行准备运行库。
+点击浮窗右上角的「—」可最小化，点击任务栏上的「Foxmail 选区翻译」可恢复。
+
+使用 DeepSeek 官方接口的 deepseek-flash 时，工具会关闭思考模式，直接请求译文。Argos 离线备用需要另行准备运行库。
 
 ## 从源码构建
 
@@ -26,7 +28,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 - 将 [Python 3.12.10 Windows x64 embeddable package](https://www.python.org/downloads/release/python-31210/) 解压到「翻译运行库」。使用另外安装的 Python 3.12 和 pip 将所需依赖安装到该目录的 `vendor`，例如在「翻译运行库」中执行 `py -3.12 -m pip install --target vendor ctranslate2==4.6.0 "setuptools<81" sentencepiece numpy sacremoses subword-nmt langid`。如缺少 VC++ 运行库，安装 Microsoft Visual C++ x64 Redistributable。
 - 从 [Argos 模型索引](https://github.com/argosopentech/argospm-index) 下载 `en→zh`、`ru→en` 和 `es→en` 的 1.9 模型。用 ZIP 解压方式将三者解压到 `models`，保持模型目录 `translate-en_zh-1_9`、`translate-ru_en-1_9` 和 `translate-es_en-1_9`。
-- 在浮窗设置中勾选离线备用。英语直接译成中文，俄语和西班牙语经英语转译。
+- 在浮窗设置中勾选离线备用。英语直接译成中文，俄语和西班牙语经英语转译。开启离线功能后，应用会在后台预加载语言识别和英语翻译模型，并在同一次运行中复用已经加载的模型。
 
 ## 参考项目
 

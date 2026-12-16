@@ -99,8 +99,7 @@ def translate_line(line, route):
     return "".join(output)
 
 
-def main():
-    lines = json.loads(sys.stdin.buffer.read())
+def translate_lines(lines):
     raw = "\n".join(item["text"] for item in lines)
     language, _ = langid.classify(raw)
     route = routes.get(language)
@@ -112,4 +111,21 @@ def main():
     }
 
 
-sys.stdout.buffer.write(json.dumps(main(), ensure_ascii=False).encode("utf-8"))
+def write_result(result):
+    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
+    sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    if "--worker" in sys.argv:
+        for request in sys.stdin.buffer:
+            lines = json.loads(request)
+            if lines is None:
+                if "en_zh" not in models:
+                    langid.load_model()
+                    translate_text("Hello.", routes["en"])
+                write_result({})
+            else:
+                write_result(translate_lines(lines))
+    else:
+        write_result(translate_lines(json.loads(sys.stdin.buffer.read())))

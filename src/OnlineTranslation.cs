@@ -237,9 +237,17 @@ internal static class OnlineTranslation
         using (var request = new HttpRequestMessage(HttpMethod.Post, uri))
         {
             if (!String.IsNullOrWhiteSpace(key)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            request.Content = new StringContent(json.Serialize(new { model = settings.Model, stream = false,
-                messages = new[] { new { role = "system", content = prompt },
-                    new { role = "user", content = json.Serialize(rows) } } }), Encoding.UTF8, "application/json");
+            var payload = new Dictionary<string, object>
+            {
+                { "model", settings.Model },
+                { "stream", false },
+                { "messages", new[] { new { role = "system", content = prompt },
+                    new { role = "user", content = json.Serialize(rows) } } }
+            };
+            if (uri.Host.Equals("api.deepseek.com", StringComparison.OrdinalIgnoreCase) &&
+                settings.Model.Equals("deepseek-flash", StringComparison.Ordinal))
+                payload.Add("thinking", new { type = "disabled" });
+            request.Content = new StringContent(json.Serialize(payload), Encoding.UTF8, "application/json");
             using (var response = await Client.SendAsync(request, cancellation).ConfigureAwait(false))
             {
                 if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ExplainStatus((int)response.StatusCode));
